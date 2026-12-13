@@ -73,7 +73,6 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
 .p-stat.open{background:var(--yellow-bg);color:var(--yellow)}
 .p-chevron{font-size:10px;color:var(--light);transition:transform 0.2s;margin-left:2px;cursor:pointer;padding:4px;align-self:center}
 .p-chevron.open{transform:rotate(180deg)}
-.done-badge{background:var(--blue-bg);color:var(--blue);font-size:10px;font-weight:600;padding:2px 8px;border-radius:99px;border:1px solid #90CAF9}
 .contact-wrap{display:none;border-top:1px solid var(--border);padding:11px 13px;background:#FAFAF8}
 .contact-wrap.visible{display:block}
 .contact-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
@@ -97,17 +96,14 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
 .category-info-btn{width:22px;height:22px;border:1px solid #7FB5A0;border-radius:50%;background:#fff;color:#1E5C47;font-size:12px;font-weight:700;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .b-item.category-gray{background:#F1EFE8;border-color:#B8B5AD;border-left:4px solid #B8B5AD;cursor:default;pointer-events:none}
 .b-item.category-gray .b-label{font-weight:600;color:#7A7870}
-.b-item.sub-category{background:#F0F7F4;border-color:#7FB5A0;border-left:4px solid #7FB5A0;cursor:pointer;}
-.b-item.sub-category .b-label{font-weight:600;color:#1E5C47;font-size:12px;display:flex;align-items:center;justify-content:space-between;width:100%}
-.sub-cat-arrow{font-size:10px;color:#7FB5A0;transition:transform 0.2s;}
-.sub-cat-arrow.open{transform:rotate(180deg)}
+.b-item.sub-category{background:#F0F7F4;border-color:#7FB5A0;border-left:4px solid #7FB5A0;cursor:default;}
+.b-item.sub-category .b-label{font-weight:600;color:#1E5C47;font-size:12px}
 .b-item.sub-item{margin-left:12px;border-left:3px solid #E0EEE9;}
 .b-item.locked{background:#fff;opacity:1;cursor:pointer}
 .subtask-wrap{display:none;padding:4px 0 4px 36px;flex-direction:column;gap:4px}
 .subtask-wrap.visible{display:flex}
-.subtask-item{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:#fff;cursor:pointer;transition:background 0.12s}
-.subtask-item:hover{background:var(--bg)}
-.subtask-check{width:20px;height:20px;border-radius:4px;border:1.5px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:10px;flex-shrink:0}
+.subtask-item{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:#fff;cursor:default}
+.subtask-check{width:20px;height:20px;border-radius:4px;border:1.5px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:10px;flex-shrink:0;cursor:pointer}
 .subtask-check.done{background:#1E5C47;border-color:#1E5C47;color:#fff}
 .subtask-label{font-size:12px;color:var(--text)}
 .subtask-label.done{color:var(--light);text-decoration:line-through}
@@ -275,7 +271,7 @@ body.participant-mode .tasks-wrap input,body.participant-mode .tasks-wrap textar
     <label for="participant-password">Startpasswort</label>
     <input id="participant-password" type="password" minlength="8" required autocomplete="new-password">
     <label for="participant-group">Gruppe</label>
-    <select id="participant-group"><option value="aktiv">Aktiv</option><option value="gemeinschaft">Gemeinschaft</option><option value="abgeschlossen">Abgeschlossen</option></select>
+    <select id="participant-group"><option value="aktiv">Ausbildung</option><option value="gemeinschaft">Gemeinschaft</option><option value="abgeschlossen">Selbstlerner</option></select>
     <div id="participant-form-error" class="participant-form-error"></div>
     <div class="participant-form-actions"><button type="button" onclick="closeParticipantForm()">Abbrechen</button><button class="primary" type="submit">Teilnehmer speichern</button></div>
   </form>
@@ -339,6 +335,9 @@ console.log('✅ Supabase verbunden:', SUPABASE_URL);
 let authTimer;
 let passwordRecoveryMode=false;
 let adminInboxChannel=null;
+let dataSyncChannel=null;
+let dataSyncTimer=null;
+let pendingDataSync=null;
 function showLogin(message='') {
   passwordRecoveryMode=false;
   document.getElementById('pw-overlay').style.display='flex';
@@ -448,6 +447,7 @@ window.checkPw=async function(){
 
 window.doLogout=async function(){
   clearTimeout(authTimer);
+  stopDataSync();
   if(adminInboxChannel){
     void supabaseClient.removeChannel(adminInboxChannel);
     adminInboxChannel=null;
@@ -460,6 +460,7 @@ window.doLogout=async function(){
 async function loadUserProfile(){
   const {data:{user}}=await supabaseClient.auth.getUser();
   if(!user)return;
+  stopDataSync();
   const {data:profile,error}=await supabaseClient.from('profiles').select('role,display_name,must_change_password,trainer_id,privacy_policy_version').eq('id',user.id).maybeSingle();
   if(error){
     console.warn('Profil konnte nicht geladen werden:',error.message);
@@ -480,6 +481,7 @@ async function loadUserProfile(){
     document.querySelector('.topbar-sub').textContent='Admin — '+profile.display_name;
     await loadTrainerProfiles(profile.trainer_id,profile.display_name);
     await loadParticipantsFromDatabase();
+    subscribeAdminDataSync();
     return;
   }
   if(profile.role==='participant'){
@@ -488,6 +490,7 @@ async function loadUserProfile(){
     document.querySelector('.topbar-sub').textContent='Mein Ausbildungsstand — '+profile.display_name;
     await loadAdminDirectory();
     await loadOwnParticipantData(user.id);
+    subscribeParticipantDataSync(user.id);
   }
 }
 
@@ -544,7 +547,10 @@ async function loadParticipantsFromDatabase(){
     const saved=progressByParticipant.get(p.id)||{};
     return {id:p.id,name:p.display_name,group:p.participant_group||'aktiv',since:new Date(p.created_at).toLocaleDateString('de-DE'),createdAt:p.created_at,tel:p.phone||'',email:p.email,tiere:p.animals?.length?p.animals:[{art:'',name:''}],notiz:p.notes||'',lastChangedByTrainerId:lastEditorByParticipant.get(p.id)||null};
   });
-  participants.forEach(p=>migrateTableSidePositionState(p.id));
+  participants.forEach(p=>{
+    migrateTableSidePositionState(p.id);
+    migrateBloodCollectionState(p.id);
+  });
   initTabs();renderList();
 }
 
@@ -565,6 +571,7 @@ async function loadOwnParticipantData(userId){
   activeGroup=participant.participant_group||'aktiv';
   state=savedState;
   migrateTableSidePositionState(participant.id);
+  migrateBloodCollectionState(participant.id);
   participants=[{id:participant.id,name:participant.display_name,group:activeGroup,since:new Date(participant.created_at).toLocaleDateString('de-DE'),createdAt:participant.created_at,tel:participant.phone||'',email:participant.email,tiere:participant.animals?.length?participant.animals:[{art:'',name:''}],notiz:''}];
   initTabs();renderList();
 }
@@ -608,8 +615,8 @@ function taskNotificationPath(behaviorIndex,subtaskIndex,pointIndex){
       :SUBTASKS[behavior]?.[subtaskIndex];
     if(subtask)path.push(subtask);
   }
-  if(pointIndex!==undefined&&behavior==='Pfoten'&&subtaskIndex===1){
-    const point=SUBTASKS['Krallen schneiden oder schleifen']?.[pointIndex];
+  if(pointIndex!==undefined){
+    const point=nestedPointsFor(behavior,subtaskIndex)[pointIndex];
     if(point)path.push(point);
   }
   return path.map(label=>`„${label}“`).join(' › ');
@@ -712,6 +719,67 @@ function subscribeAdminInbox(){
     .subscribe();
 }
 
+function stopDataSync(){
+  clearTimeout(dataSyncTimer);
+  dataSyncTimer=null;
+  pendingDataSync=null;
+  if(dataSyncChannel){
+    void supabaseClient.removeChannel(dataSyncChannel);
+    dataSyncChannel=null;
+  }
+}
+
+function runDataSync(){
+  dataSyncTimer=null;
+  if(!pendingDataSync)return;
+  const activeElement=document.activeElement;
+  if(activeElement&&activeElement.closest('.p-card')&&['INPUT','TEXTAREA','SELECT'].includes(activeElement.tagName))return;
+  const refresh=pendingDataSync;
+  pendingDataSync=null;
+  void refresh();
+}
+
+function scheduleDataSync(refresh){
+  pendingDataSync=refresh;
+  clearTimeout(dataSyncTimer);
+  dataSyncTimer=setTimeout(runDataSync,300);
+}
+
+document.addEventListener('focusout',()=>{
+  if(!pendingDataSync)return;
+  clearTimeout(dataSyncTimer);
+  dataSyncTimer=setTimeout(runDataSync,300);
+});
+
+function subscribeAdminDataSync(){
+  stopDataSync();
+  const refresh=()=>loadParticipantsFromDatabase();
+  dataSyncChannel=supabaseClient.channel('participant-data-sync-admin')
+    .on('postgres_changes',{event:'*',schema:'public',table:'participants'},()=>scheduleDataSync(refresh))
+    .on('postgres_changes',{event:'*',schema:'public',table:'participant_progress'},()=>scheduleDataSync(refresh))
+    .on('postgres_changes',{event:'*',schema:'public',table:'participant_admin_notes'},()=>scheduleDataSync(refresh))
+    .subscribe((status,error)=>{
+      if(status==='SUBSCRIBED'){scheduleDataSync(refresh);return;}
+      if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')console.warn('Live-Synchronisierung konnte nicht verbunden werden:',error?.message||status);
+    });
+}
+
+function subscribeParticipantDataSync(participantId){
+  stopDataSync();
+  const refresh=()=>loadOwnParticipantData(participantId);
+  dataSyncChannel=supabaseClient.channel('participant-data-sync-'+participantId)
+    .on('postgres_changes',{
+      event:'*',
+      schema:'public',
+      table:'participant_progress',
+      filter:'participant_id=eq.'+participantId
+    },()=>scheduleDataSync(refresh))
+    .subscribe((status,error)=>{
+      if(status==='SUBSCRIBED'){scheduleDataSync(refresh);return;}
+      if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')console.warn('Live-Synchronisierung konnte nicht verbunden werden:',error?.message||status);
+    });
+}
+
 function renderAdminInbox(){
   const list=document.getElementById('admin-inbox-list');
   const count=document.getElementById('admin-inbox-count');
@@ -781,7 +849,7 @@ async function initializeAuth(){
   supabaseClient.auth.onAuthStateChange((_event,currentSession)=>{
     if(_event==='PASSWORD_RECOVERY'&&currentSession){passwordRecoveryMode=true;showPasswordChange();return;}
     if(passwordRecoveryMode&&isRecovery)return;
-    if(!currentSession)showLogin();
+    if(!currentSession){stopDataSync();showLogin();}
   });
   const {data:{session}}=await supabaseClient.auth.getSession();
   if(isRecovery){
@@ -840,8 +908,16 @@ const SUBTASKS={
   'Pfoten':['Pfoten untersuchen','Krallen schneiden oder schleifen','Verband anlegen','Pfotenschutz tragen'],
   'Krallen schneiden oder schleifen':['Alle Krallen einzeln fixieren','Berühren aller Krallen mit dem Werkzeug','Schneide- oder Schleifgeräusch simulieren'],
   'Fellpflege':['Kämmen oder Bürsten','Scheren','Waschen','Föhnen'],
-  'Blutentnahme':['Stauschlauch','Rasieren','Desinfizieren','Venenpunktion simulieren','Röhrchen befüllen','Druckverband','Blutentnahme simulieren'],
+  'Blutentnahme':['Bausteine','Blutentnahme simulieren'],
 };
+
+const BLOOD_COLLECTION_STEPS=['Stauschlauch','Rasieren','Desinfizieren','Venenpunktion simulieren','Röhrchen befüllen','Druckverband'];
+
+function nestedPointsFor(behavior,subtaskIndex){
+  if(behavior==='Pfoten'&&subtaskIndex===1)return SUBTASKS['Krallen schneiden oder schleifen']||[];
+  if(behavior==='Blutentnahme'&&subtaskIndex===0)return BLOOD_COLLECTION_STEPS;
+  return [];
+}
 
 const CRITERIA={
   'Deckentraining / Boxentraining (Katze)':'Du schickst deinen Hund mit einem Wort- oder Sichtsignal auf eine Decke, die neben euch liegt. Dein Hund kann auch unter Ablenkung auf dieser Decke liegen bleiben. Du sitzt oder stehst dabei neben dem Hund.\n\nMit deiner Katze kannst du ebenfalls eine Decke trainieren. Du solltest aber auf jeden Fall die Transportbox mit der Katze trainieren. Hier gelten die gleichen Kriterien wie bei der Decke.\n\nZusätzlich soll deine Katze zwei Minuten in der geschlossenen Box warten können und sich von dir in der geschlossenen Box durch die Wohnung tragen lassen.',
@@ -941,12 +1017,7 @@ const CRITERIA={
   'Blutentnahme':{
     main:'Die Aufgabe kann wahlweise am Vorderbein im Sitzen oder Stehen bzw. am Hinterbein im Stehen oder in der Seitenlage durchgeführt werden.',
     sections:[
-      {title:'Stauschlauch',text:'Du kannst deinem Tier einen Stauschlauch anlegen und wieder abnehmen.'},
-      {title:'Rasieren',text:'Du kannst mit der laufenden Schermaschine an der Entnahmestelle entlangfahren und so das Rasieren simulieren.'},
-      {title:'Desinfizieren',text:'Du kannst die Entnahmestelle mit Alkohol desinfizieren.'},
-      {title:'Venenpunktion simulieren',text:'Du kannst mit einem spitzen Gegenstand die Punktion der Vene simulieren. Hier auf keinen Fall die Haut wirklich durchstechen.'},
-      {title:'Röhrchen befüllen',text:'Du kannst mindestens zweimal hintereinander ein Röhrchen für fünf Sekunden an die Entnahmestelle halten.'},
-      {title:'Druckverband',text:'Du kannst an der Entnahmestelle einen Druckverband mittels Tupfer und selbsthaftender Binde anlegen.'},
+      {title:'Bausteine',text:'Stauschlauch: Du kannst deinem Tier einen Stauschlauch anlegen und wieder abnehmen.\n\nRasieren: Du kannst mit der laufenden Schermaschine an der Entnahmestelle entlangfahren und so das Rasieren simulieren.\n\nDesinfizieren: Du kannst die Entnahmestelle mit Alkohol desinfizieren.\n\nVenenpunktion simulieren: Du kannst mit einem spitzen Gegenstand die Punktion der Vene simulieren. Hier auf keinen Fall die Haut wirklich durchstechen.\n\nRöhrchen befüllen: Du kannst mindestens zweimal hintereinander ein Röhrchen für fünf Sekunden an die Entnahmestelle halten.\n\nDruckverband: Du kannst an der Entnahmestelle einen Druckverband mittels Tupfer und selbsthaftender Binde anlegen.'},
       {title:'Blutentnahme simulieren',text:'Du kannst bei deinem Tier eine simulierte Blutentnahme durchführen.\nDabei kannst du die einzelnen Elemente der Blutentnahme ohne Zwischenbelohnung hintereinander durchführen.'},
     ]
   },
@@ -1039,6 +1110,55 @@ function migrateTableSidePositionState(participantId){
   state[markerKey]=true;
 }
 
+function migrateBloodCollectionState(participantId){
+  const markerKey=participantId+'|_task_schema_blutentnahme_bausteine_v1';
+  if(state[markerKey])return;
+  const taskKey=participantId+'|'+BEHAVIORS.indexOf('Blutentnahme');
+  const notes=[];
+  BLOOD_COLLECTION_STEPS.forEach((_,pointIndex)=>{
+    const oldKey=taskKey+'_sub'+pointIndex;
+    const pointKey=taskKey+'_sub0_point'+pointIndex;
+    if(state[oldKey]!==undefined){
+      state[pointKey]=state[oldKey];
+      delete state[oldKey];
+    }
+    if(state[oldKey+'_wip']!==undefined){
+      state[pointKey+'_wip']=state[oldKey+'_wip'];
+      delete state[oldKey+'_wip'];
+    }
+    const entries=state[oldKey+'_note_entries'];
+    if(Array.isArray(entries))notes.push(...entries);
+    const legacyNote=state[oldKey+'_note'];
+    if(typeof legacyNote==='string'&&legacyNote.trim()){
+      notes.push({text:legacyNote,trainer:state[oldKey+'_note_trainer']||trainers[0].id,ts:0});
+    }
+    delete state[oldKey+'_note_entries'];
+    delete state[oldKey+'_note'];
+    delete state[oldKey+'_note_trainer'];
+  });
+  const oldSimulationKey=taskKey+'_sub6';
+  const simulationKey=taskKey+'_sub1';
+  Object.keys(state).forEach(key=>{
+    if(key===oldSimulationKey||key.startsWith(oldSimulationKey+'_')){
+      if(state[simulationKey+key.slice(oldSimulationKey.length)]===undefined){
+        state[simulationKey+key.slice(oldSimulationKey.length)]=state[key];
+      }
+      delete state[key];
+    }
+  });
+  if(notes.length){
+    state[taskKey+'_sub0_note_entries']=notes.sort((a,b)=>(a.ts||0)-(b.ts||0));
+  }
+  const completedPoints=BLOOD_COLLECTION_STEPS
+    .map((_,pointIndex)=>state[taskKey+'_sub0_point'+pointIndex])
+    .filter(point=>point&&point.status==='done');
+  if(completedPoints.length===BLOOD_COLLECTION_STEPS.length){
+    const latestPoint=completedPoints.reduce((latest,point)=>(point.ts||0)>=(latest.ts||0)?point:latest);
+    state[taskKey+'_sub0']={status:'done',trainer:latestPoint.trainer,date:latestPoint.date,ts:latestPoint.ts};
+  }
+  state[markerKey]=true;
+}
+
 function rDate(offset){const d=new Date();d.setDate(d.getDate()-offset);return d.getDate().toString().padStart(2,'0')+'.'+(d.getMonth()+1).toString().padStart(2,'0')+'.'+d.getFullYear();}
 function rDateStr(){return rDate(Math.floor(Math.random()*400)+30);}
 
@@ -1053,7 +1173,6 @@ let adminInboxNotifications=[];
 let openCards=new Set();
 let openContact=new Set();
 let openExpand=new Set();
-let openSections=new Set();
 let editingName=null;
 let state={};
 let filterQ='';
@@ -1101,11 +1220,11 @@ function getProgress(pId){
     const k=sk(pId,i);
     if(b==='Pfoten'||b==='Fellpflege'||b==='Blutentnahme'){
       const subs=SUBTASKS[b]||[];
-      const nestedPoints=b==='Pfoten'?(SUBTASKS['Krallen schneiden oder schleifen']||[]):[];
       total+=subs.length;
       subs.forEach((_,si)=>{
         const subKey=k+'_sub'+si;
-        if(b==='Pfoten'&&si===1){
+        const nestedPoints=nestedPointsFor(b,si);
+        if(nestedPoints.length){
           if(state[subKey]&&state[subKey].status==='done')done++;
           else if(state[subKey+'_wip']||nestedPoints.some((_,pi)=>state[subKey+'_point'+pi+'_wip']))wip++;
         } else if(state[subKey]&&state[subKey].status==='done')done++;
@@ -1127,8 +1246,9 @@ function getLastEntry(pId){
     const entries=b==='Pfoten'||b==='Fellpflege'||b==='Blutentnahme'
       ?(SUBTASKS[b]||[]).flatMap((_,si)=>{
         const subKey=k+'_sub'+si;
-        return b==='Pfoten'&&si===1
-          ?(SUBTASKS['Krallen schneiden oder schleifen']||[]).map((__,pi)=>state[subKey+'_point'+pi])
+        const nestedPoints=nestedPointsFor(b,si);
+        return nestedPoints.length
+          ?nestedPoints.map((__,pi)=>state[subKey+'_point'+pi])
           :[state[subKey]];
       })
       :[state[k]];
@@ -1139,14 +1259,12 @@ function getLastEntry(pId){
   return last;
 }
 
-function ampelClass(pct,group){
-  if(group==='abgeschlossen')return 'done-amp';
+function ampelClass(pct){
   if(pct>=60)return 'green';
   if(pct>=30)return 'yellow';
   return 'red';
 }
-function ampelColor(pct,group){
-  if(group==='abgeschlossen')return '#1E88E5';
+function ampelColor(pct){
   if(pct>=60)return '#43A047';
   if(pct>=30)return '#FB8C00';
   return '#E53935';
@@ -1175,9 +1293,9 @@ function initPills(){
 
 function initTabs(){
   const groups=[
-    {id:'aktiv',label:'Aktiv'},
+    {id:'aktiv',label:'Ausbildung'},
     {id:'gemeinschaft',label:'Gemeinschaft'},
-    {id:'abgeschlossen',label:'Abgeschlossen'},
+    {id:'abgeschlossen',label:'Selbstlerner'},
   ];
   const wrap=document.getElementById('tabs');
   wrap.innerHTML='';
@@ -1230,8 +1348,7 @@ function renderList(){
     const isEditing=editingName===p.id;
     const last=getLastEntry(p.id);
     const lastAdmin=trainers.find(trainer=>trainer.id===Number(p.lastChangedByTrainerId))||last?.trainer;
-    const aColor=ampelColor(pct,p.group);
-    const isDone=p.group==='abgeschlossen';
+    const aColor=ampelColor(pct);
     const telContactAttrs=isParticipantMode
       ?`oninput="saveContact('${p.id}','tel',this.value)" onblur="flushParticipantDetails('${p.id}')"`
       :`onchange="saveContact('${p.id}','tel',this.value)"`;
@@ -1244,12 +1361,10 @@ function renderList(){
       :`<span class="p-name" onclick="startEditName(event,'${p.id}')">${p.name}</span>`;
 
     const lastHTML=last?`<span class="p-last">zuletzt: ${last.trainer?last.trainer.short:''} am ${last.date}</span>`:'';
-    const doneBadge=isDone?`<span class="done-badge">✓ Abgeschlossen</span>`:'';
-
     const otherGroups=[];
-    if(p.group!=='aktiv')otherGroups.push({id:'aktiv',label:'→ Aktiv'});
+    if(p.group!=='aktiv')otherGroups.push({id:'aktiv',label:'→ Ausbildung'});
     if(p.group!=='gemeinschaft')otherGroups.push({id:'gemeinschaft',label:'→ Gemeinschaft'});
-    if(p.group!=='abgeschlossen')otherGroups.push({id:'abgeschlossen',label:'✓ Abschließen',cls:'finish'});
+    if(p.group!=='abgeschlossen')otherGroups.push({id:'abgeschlossen',label:'→ Selbstlerner',cls:'finish'});
     const moveBtns=otherGroups.map(g=>`<button class="move-btn ${g.cls||''}" onclick="moveP('${p.id}','${g.id}')">${g.label}</button>`).join('');
 
     let behaviorsHTML='';
@@ -1282,11 +1397,9 @@ function renderList(){
       }
       if(isSubCat){
         currentSection=b;
-        const isOpen=openSections.has(b);
-        behaviorsHTML+=`<div class="b-item sub-category" onclick="toggleSection('${b}')"><div class="b-label">${b}<span class="sub-cat-arrow${isOpen?' open':''}">▼</span></div></div>`;
+        behaviorsHTML+=`<div class="b-item sub-category"><div class="b-label">${b}</div></div>`;
         return;
       }
-      if(currentSection&&!openSections.has(currentSection))return;
       const isSubItem=currentSection!==null;
 
       const subs=SUBTASKS[b]||[];
@@ -1326,7 +1439,7 @@ function renderList(){
           const subKey=k+'_sub'+si;
           const subState=state[subKey];
           const subDone=subState&&subState.status==='done';
-          const sectionPoints=b==='Pfoten'&&si===1?(SUBTASKS[sub]||[]):[];
+          const sectionPoints=nestedPointsFor(b,si);
           const hasPointWip=sectionPoints.some((_,pi)=>state[subKey+'_point'+pi+'_wip']);
           const subWip=Boolean(state[subKey+'_wip']||hasPointWip);
           const subExpanded=openExpand.has(subKey);
@@ -1350,10 +1463,10 @@ function renderList(){
             const pointCheckStyle=pointTrainer
               ?` style="background:${pointTrainer.color};border-color:${pointTrainer.color};color:#fff"`
               :'';
-            return `<div class="subtask-item" onclick="event.stopPropagation();handleSubPoint('${p.id}',${i},${si},${pi})">
-              <div class="subtask-check${pointDone?' done':''}"${pointCheckStyle}>${pointDone?'✓':''}</div>
+            return `<div class="subtask-item">
+              <div class="subtask-check${pointDone?' done':''}" onclick="event.stopPropagation();handleSubPoint('${p.id}',${i},${si},${pi})"${pointCheckStyle}>${pointDone?'✓':''}</div>
               <div class="subtask-label${pointDone?' done':''}" style="flex:1">${pi+1}. ${point}</div>
-              ${b==='Pfoten'&&si===1?`<label class="wip-check" onclick="event.stopPropagation()"><input type="checkbox" ${pointWip?'checked':''} ${pointDone?'disabled':''} onchange="toggleSubPointWip('${p.id}',${i},${si},${pi},this.checked)"> In Bearbeitung</label>`:''}
+              ${sectionPoints.length?`<label class="wip-check" onclick="event.stopPropagation()"><input type="checkbox" ${pointWip?'checked':''} ${pointDone?'disabled':''} onchange="toggleSubPointWip('${p.id}',${i},${si},${pi},this.checked)"> In Bearbeitung</label>`:''}
               ${pointDone?completionDateHTML(p.id,pointKey,pointState.date,isParticipantMode):''}
             </div>`;
           }).join('');
@@ -1384,7 +1497,7 @@ function renderList(){
             <div class="exp-row${subExpanded?' visible':''}" id="exp_${subKey.replace(/\|/g,'_')}">
               <div class="crit-box"><div class="crit-lbl">📋 Kriterium</div><div class="crit-text">${subDesc.replace(/\n/g,'<br>')}</div></div>
               ${subpointsHTML?`<div class="task-subpoints">${subpointsHTML}</div>`:''}
-              ${b!=='Pfoten'||si!==1?`<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+              ${!sectionPoints.length?`<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
                 ${subDone
                   ?`<button class="note-save" style="background:#C62828" onclick="event.stopPropagation();handleSub('${p.id}',${i},${si})">✕ Freigabe aufheben</button>`
                   :`<button class="note-save" style="background:#1E5C47" onclick="event.stopPropagation();handleSub('${p.id}',${i},${si})">✓ Freigeben</button>`
@@ -1438,8 +1551,8 @@ function renderList(){
           const subDesc=critObj&&critObj.sections&&critObj.sections[si]?critObj.sections[si].text:'';
           const checkStyle=sd?'background:'+subColor+';border-color:'+subColor+';color:#fff;':isInlineGroup?'border-color:#FB8C00;':'';
           behaviorsHTML+=`
-            <div class="subtask-item" onclick="event.stopPropagation();handleSub('${p.id}',${i},${si})">
-              <div class="subtask-check" style="${checkStyle}">${sd?'✓':''}</div>
+            <div class="subtask-item">
+              <div class="subtask-check" onclick="event.stopPropagation();handleSub('${p.id}',${i},${si})" style="${checkStyle}">${sd?'✓':''}</div>
               <div style="flex:1">
                 <div class="subtask-label${sd?' done':''}">${si+1}. ${sub}</div>
                 ${subDesc&&!sd?'<div style="font-size:11px;color:#666;margin-top:3px;line-height:1.5;padding-right:8px;">'+subDesc.replace(/\n/g,'<br>')+'</div>':''}
@@ -1495,7 +1608,7 @@ function renderList(){
     card.innerHTML=`
       <div class="p-header">
         <div class="p-info">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${nameHTML}${doneBadge}</div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${nameHTML}</div>
           <div class="p-meta">
             ${isParticipantMode?`<span class="p-since">seit ${p.since}</span>`:`<label class="p-since">seit <input class="p-since-date" type="date" aria-label="Erstellungsdatum des Teilnehmers ändern" value="${participantCreatedDateInput(p)}" onclick="event.stopPropagation()" onchange="saveParticipantCreationDate('${p.id}',this.value)"></label>`}
             ${lastAdmin?`<div id="last-admin-dot-${p.id}" style="width:10px;height:10px;border-radius:50%;background:${lastAdmin.color};flex-shrink:0;" title="Zuletzt geändert von ${lastAdmin.name}"></div>`:''}
@@ -1677,6 +1790,7 @@ window.moveP=moveP;
 function handleB(pId,bIdx){
   const k=sk(pId,bIdx);
   const s=state[k]||{status:'open'};
+  if(s.status==='done'&&!confirm('Möchtest du die Freigabe wirklich aufheben?'))return;
   const task=taskNotificationPath(bIdx);
   if(s.status==='open'){
     state[k]={status:'done',trainer:activeTrainer.id,date:today(),ts:Date.now()};
@@ -1696,11 +1810,12 @@ function handleSubPoint(pId,bIdx,si,pi){
   const subKey=sk(pId,bIdx)+'_sub'+si;
   const k=subKey+'_point'+pi;
   const s=state[k]||{status:'open'};
+  if(s.status==='done'&&!confirm('Möchtest du die Freigabe wirklich aufheben?'))return;
   if(s.status==='open')state[k]={status:'done',trainer:activeTrainer.id,date:today(),ts:Date.now()};
   else delete state[k];
   delete state[k+'_wip'];
-  if(BEHAVIORS[bIdx]==='Pfoten'&&si===1){
-    const points=SUBTASKS['Krallen schneiden oder schleifen']||[];
+  const points=nestedPointsFor(BEHAVIORS[bIdx],si);
+  if(points.length){
     if(pi===0)delete state[subKey+'_wip'];
     const completedPoints=points
       .map((_,pointIndex)=>state[subKey+'_point'+pointIndex])
@@ -1724,13 +1839,12 @@ window.handleSubPoint=handleSubPoint;
 function handleSub(pId,bIdx,si){
   const k=sk(pId,bIdx)+'_sub'+si;
   const s=state[k]||{status:'open'};
+  if(s.status==='done'&&!confirm('Möchtest du die Freigabe wirklich aufheben?'))return;
   if(s.status==='open')state[k]={status:'done',trainer:activeTrainer.id,date:today(),ts:Date.now()};
   else delete state[k];
   delete state[k+'_wip'];
-  if(BEHAVIORS[bIdx]==='Pfoten'&&si===1){
-    (SUBTASKS['Krallen schneiden oder schleifen']||[]).forEach((_,pi)=>{delete state[k+'_point'+pi+'_wip'];});
-  }
   const b=BEHAVIORS[bIdx];
+  nestedPointsFor(b,si).forEach((_,pi)=>{delete state[k+'_point'+pi+'_wip'];});
   const subs=SUBTASKS[b]||[];
   const allDone=subs.every((_,i)=>{const sk2=sk(pId,bIdx)+'_sub'+i;return state[sk2]&&state[sk2].status==='done';});
   if(b==='Pfoten'||b==='Fellpflege'||b==='Blutentnahme'){
@@ -1755,12 +1869,10 @@ function resetBehavior(pId,bIdx){
   subs.forEach((_,si)=>{
     delete state[k+'_sub'+si];
     delete state[k+'_sub'+si+'_wip'];
-    if(b==='Pfoten'&&si===1){
-      (SUBTASKS['Krallen schneiden oder schleifen']||[]).forEach((__,pi)=>{
-        delete state[k+'_sub'+si+'_point'+pi];
-        delete state[k+'_sub'+si+'_point'+pi+'_wip'];
-      });
-    }
+    nestedPointsFor(b,si).forEach((__,pi)=>{
+      delete state[k+'_sub'+si+'_point'+pi];
+      delete state[k+'_sub'+si+'_point'+pi+'_wip'];
+    });
   });
   openExpand.delete(k);
   void persistParticipantProgress(pId);
@@ -1772,11 +1884,6 @@ function toggleExpand(k){
   renderList();
 }
 window.toggleExpand=toggleExpand;
-function toggleSection(name){
-  if(openSections.has(name))openSections.delete(name);else openSections.add(name);
-  renderList();
-}
-window.toggleSection=toggleSection;
 function toggleSubtasks(k){
   const key=k+'_sub';
   if(openExpand.has(key))openExpand.delete(key);else openExpand.add(key);
@@ -1879,7 +1986,7 @@ window.closeExp=closeExp;
 function exportExcel(){
   const header=["Gruppe","Name","Seit","Fortschritt %","Erledigt","Offen",
     ...BEHAVIORS.flatMap((b,i)=>b==='Pfoten'||b==='Fellpflege'||b==='Blutentnahme'
-      ?SUBTASKS[b].flatMap((sub,si)=>b==='Pfoten'&&si===1?SUBTASKS['Krallen schneiden oder schleifen']: [sub])
+      ?SUBTASKS[b].flatMap((sub,si)=>nestedPointsFor(b,si).length?nestedPointsFor(b,si):[sub])
       :[b.startsWith('__')?'Platz '+(i+1):b])];
   const rows=[header];
   participants.forEach(p=>{
@@ -1891,13 +1998,15 @@ function exportExcel(){
       if(b==='Pfoten'||b==='Fellpflege'||b==='Blutentnahme'){
         (SUBTASKS[b]||[]).forEach((_,si)=>{
           const subState=state[k+'_sub'+si];
-          if(b==='Pfoten'&&si===1){
-            (SUBTASKS['Krallen schneiden oder schleifen']||[]).forEach((__,pi)=>{
-              const pointState=state[k+'_sub'+si+'_point'+pi];
+          const nestedPoints=nestedPointsFor(b,si);
+          if(nestedPoints.length){
+            nestedPoints.forEach((__,pi)=>{
+              const subKey=k+'_sub'+si;
+              const pointState=state[subKey+'_point'+pi];
               if(pointState&&pointState.status==='done'){
                 const tr=trainers.find(x=>x.id===pointState.trainer)||trainers[0];
                 row.push(tr.short+' ('+pointState.date+')');
-              } else if(state[k+'_sub'+si+'_point'+pi+'_wip']||(pi===0&&state[k+'_sub'+si+'_wip']))row.push('In Bearbeitung');
+              } else if(state[subKey+'_point'+pi+'_wip']||(pi===0&&state[subKey+'_wip']))row.push('In Bearbeitung');
               else row.push('');
             });
             return;
